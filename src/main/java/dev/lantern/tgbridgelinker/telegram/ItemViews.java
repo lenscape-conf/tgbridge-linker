@@ -38,6 +38,7 @@ public final class ItemViews {
         final String id = Long.toString(java.util.concurrent.ThreadLocalRandom.current().nextLong(Long.MAX_VALUE), 36);
         long chatId;
         volatile int messageId;
+        long openerTgId; // 0 = любой участник (инвентарь, которым поделились из игры)
         UUID owner;
         String ownerName;
         boolean ender;
@@ -61,6 +62,11 @@ public final class ItemViews {
 
     /** Вызывать из главного потока. captionHtml - уже экранированный HTML. */
     public void openInventory(long chatId, Integer threadId, Player owner, boolean ender, String captionHtml) {
+        openInventory(chatId, threadId, owner, ender, captionHtml, 0);
+    }
+
+    /** openerTgId != 0: кнопки доступны только этому пользователю Telegram (запрос командой или из меню). */
+    public void openInventory(long chatId, Integer threadId, Player owner, boolean ender, String captionHtml, long openerTgId) {
         InteractiveRenderService render = plugin.getInteractiveRenderService();
         try {
             Inventory inv = ender ? owner.getEnderChest() : owner.getInventory();
@@ -71,6 +77,7 @@ public final class ItemViews {
             }
             View v = new View();
             v.chatId = chatId;
+            v.openerTgId = openerTgId;
             v.owner = owner.getUniqueId();
             v.ownerName = owner.getName();
             v.ender = ender;
@@ -185,6 +192,11 @@ public final class ItemViews {
         View v = p.length >= 3 ? views.get(p[1]) : null;
         if (v == null || cq.getMessage() == null || cq.getMessage().getChatId() != v.chatId) {
             answer(cq, "Этот просмотр уже закрыт", true);
+            return;
+        }
+        if (v.openerTgId != 0 && cq.getFrom() != null && cq.getFrom().getId() != v.openerTgId
+                && plugin.getConfig().getBoolean("telegram-bot.restrict-buttons-to-opener", true)) {
+            answer(cq, "Это меню открыл другой участник. Вызовите свою команду, например /inv", true);
             return;
         }
         String toast = null;

@@ -53,6 +53,10 @@ telegram-bot:
   auto-delete-seconds: 60
   # Also delete the user's command message when possible
   delete-user-command: true
+  # Кнопки меню инвентаря, открытого командой (/inv, /ender, меню), доступны только тому, кто её вызвал
+  # (Telegram не умеет показывать разным участникам разные кнопки в одном сообщении).
+  # Инвентарь, которым игрок поделился из игры ([inv]), остаётся доступным всем.
+  restrict-buttons-to-opener: true
   # Show interactive buttons for inv/ender item selection
   interactive-buttons: true
 
@@ -89,6 +93,16 @@ telegram-commands:
 interactive:
   # true = писать в консоль, что нашлось в сообщениях MC->TG (для диагностики)
   debug: false
+  # Показ реального содержимого карты вместо иконки. Работает ТОЛЬКО когда игрок делится картой из игры ([item]),
+  # у него есть право permission, и опция включена. Через /item, /inv, меню и кнопки Telegram карты не рисуются никогда:
+  # там всегда обычная иконка (в Telegram нельзя ограничить, кто что увидит).
+  # Картины (painting): вместо иконки показывается сама картина из ресурсов (ваниль и ресурспаки сервера).
+  # Это не пользовательский контент, поэтому работает и из игры, и из команд/меню Telegram.
+  painting-preview:
+    enabled: true
+  map-preview:
+    enabled: false
+    permission: tgbridgelinker.render.maps
   # Подписи под картинками. Плейсхолдеры: %player%, %item%, %level% (уровень опыта), \n - перенос строки
   captions:
     item: "%player% показывает %item%"

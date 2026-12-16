@@ -1,95 +1,120 @@
 # TgBridgeLinker
 
-Аддон для Paper и [tgbridge](https://github.com/vanutp/tgbridge), который связывает Telegram-аккаунты с Minecraft-аккаунтами.
+Дополнение к [tgbridge](https://github.com/vanutp/tgbridge): привязка аккаунтов Minecraft и Telegram, пересылка сообщений
+от имени игрока и интерактивные функции InteractiveChat / InteractiveChat-DiscordSRV-Addon в Telegram: рендер предметов, инвентаря
+и эндер-сундука картинками, команды с кнопками, настраиваемые меню, упоминания.
 
-## Что делает
+## Совместимость
 
-- Не пропускает в игровой чат сообщения из Telegram, если аккаунт не привязан.
-- Выдаёт игроку код в игре (`/tg link`). Игрок отправляет `/link CODE` боту в Telegram, и привязка готова.
-- Пересылает сообщения привязанного Telegram-аккаунта от имени Minecraft-ника.
-- Может отправлять сообщения в Discord через webhook с именем и скином Minecraft-аккаунта.
-- Поддерживает Telegram-команды бота (`/playerinfo`, `/inv`, `/ender`, `/item`, `/playerlist`) и кнопки меню.
-- Может обрабатывать плейсхолдеры InteractiveChat (`[item]`, `[inv]`, `[ender]`) и отправлять рендеры в Telegram.
-- Может заменять упоминания вида `!@Ник` на Telegram-упоминание привязанного игрока.
+| Что | Версии |
+|---|---|
+| Сервер | Paper 1.20.4 и новее, включая 26.3 и 26.4 (код не использует NMS и внутренности сервера) |
+| Java | 17 и выше (плагин собирается под 17, Paper 26.x работает на более новой Java, это нормально) |
+| tgbridge | 0.9.14 (последний на момент написания); связь с ним идёт через рефлексию |
+| Необязательные | InteractiveChat, InteractiveChatDiscordSrvAddon, PlaceholderAPI, Vault |
 
-Привязка хранится по Telegram ID, поэтому смена username в Telegram её не ломает.
-
-## Требования
-
-- Paper (или форк Paper) 1.19+
-- Установленный [tgbridge](https://modrinth.com/plugin/tgbridge)
-- Для рендера `[item]/[inv]/[ender]` и расширенных функций: InteractiveChat / InteractiveChatDiscordSrvAddon / PlaceholderAPI (по необходимости)
+Собирается против `paper-api 1.20.4`. Проверено компиляцией против API 1.21.4 и 26.4. Все обращения к другим плагинам
+(tgbridge, InteractiveChat, ICDSRA, PlaceholderAPI) сделаны через рефлексию и при несовпадении версий не роняют плагин, а пишут
+в консоль предупреждение.
 
 ## Установка
 
-1. Положи jar в `plugins/`.
-2. Запусти сервер один раз, чтобы появились файлы конфигурации (`config.yml`, `menus.yml`).
-3. Настрой `config.yml`.
-4. Если используешь webhook-режим для Discord, поставь `integrations.discord.toDiscordFmt: ""` в конфиге tgbridge. Так не будет дублей сообщений из Telegram в Discord.
-5. Перезагрузи плагин.
+1. Нужен установленный и настроенный tgbridge.
+2. Создайте **второго** бота у @BotFather. Он отправляет картинки и принимает нажатия кнопок. Добавьте его в тот же чат и тему.
+   (Основной бот tgbridge получает из Telegram только сообщения и не видит нажатия на кнопки.)
+3. Положите `tgbridge-linker-*.jar` в `plugins/`, запустите сервер, впишите токен второго бота в `plugins/TgBridgeLinker/config.yml`
+   (`telegram-bot.token`, `username`, `allowed-chat-ids`, `render-chat-ids`) и сделайте `/tg reload`.
+4. Привязка аккаунта: в игре `/tg link`, затем в Telegram боту `/link КОД`.
 
-## Команды в игре
+Сборка из исходников: `mvn clean package`, готовый файл `target/tgbridge-linker-*.jar`.
 
-Для игроков (`tgbridgelinker.use`):
+## Что умеет
 
-- `/tg link` - получить код привязки
-- `/tg status` - посмотреть статус привязки
-- `/tg unlink` - отвязать свой аккаунт
+**Из игрового чата в Telegram**
+- `[item]`, `[inv]`, `[ender]` (ключевые слова берутся из InteractiveChat) отправляют картинку. Тултип предмета строится кодом
+  ICDiscordSRV вместе с иконкой, инвентарь и эндер-сундук рисуются как в Discord.
+- Если в одном сообщении несколько слов (`[inv] [ender]`), рендерится только то, что встретилось первым.
+- Если сообщение состоит только из таких слов, текст «Ник › [item]» не отправляется, остаётся одна картинка
+  (`interactive.render-placeholders.hide-message-if-only-placeholder`).
+- Кастомные плейсхолдеры InteractiveChat (`[menu]`, `[tg]`, `[m:100]` и т. д.) заменяются текстом: подставляются `$1`, PlaceholderAPI,
+  цвета убираются. Hover и клик-действия в Telegram не переносятся.
+- `!@Ник` превращается в `@username` привязанного Telegram-аккаунта.
+- Карты как настоящие картинки (по умолчанию выключено, см. ниже) и картины (painting) как настоящие картинки (включено по умолчанию).
 
-Для админа (`tgbridgelinker.admin`):
+**Кнопки у инвентаря и эндер-сундука**: «Выберите нужное» открывает список предметов (по 8 на странице), выбранный предмет показывается
+тултипом, есть «Предыдущий», «Следующий» и «Назад». Сообщение удаляется через `telegram-bot.auto-delete-seconds` после последнего нажатия.
 
-- `/tg reload` - перезагрузить конфиг и ссылки
-- `/tg info <ник|tgId|uuid>` - посмотреть данные привязки
-- `/tg unlink <ник|tgId|uuid>` - отвязать аккаунт
+**Команды Telegram** (аналоги команд ICDiscordSRV)
 
-Алиасы: `/tglink`, `/tglinkadmin`.
+| Команда | Что делает |
+|---|---|
+| `/playerinfo [НИК]` | информация об игроке (строки и PlaceholderAPI в `menus.yml`) |
+| `/stats [НИК]` | статистика: время в игре, смерти, убийства, расстояние и т. д. |
+| `/inv`, `/invasuser НИК` | инвентарь с кнопками |
+| `/ender`, `/enderasuser НИК` | эндер-сундук с кнопками |
+| `/item [mainhand\|offhand\|hotbar N\|inventory N\|armor N\|ender N]`, `/itemasuser НИК ...` | один предмет |
+| `/list`, `/playerlist`, `/online` | меню игроков онлайн по 10 на странице |
+| `/menu` | главное меню |
 
-## Telegram
+Команды `/playerinfo` и остальные перехватываются у основного бота tgbridge и не попадают в игровой чат. Команда `/list`
+зашита в tgbridge, поэтому плагин добавляет свой обработчик в начало списка команд tgbridge. Если при старте в консоли видно
+«Could not override tgbridge /list», используйте `/playerlist`.
 
-Привязка:
-- в игре: `/tg link`
-- в Telegram: `/link CODE`
+## Меню (`menus.yml`)
 
-Команды Telegram-бота настраиваются в `config.yml` (`telegram-bot`, `telegram-commands`). Для отдельного бота лучше указать отдельный token, чтобы не было конфликта с polling у tgbridge.
+Файл создаётся при первом запуске и перечитывается по `/tg reload`. Меню описываются в блоке `menus:` (текст в HTML, кнопки рядами).
 
-## Конфиг
+Действия кнопок:
 
-Основные параметры (`config.yml`):
+| action | Результат |
+|---|---|
+| `menu:ID` | открыть другое меню |
+| `back` / `close` | назад (из первого меню закрывает) / удалить сообщение |
+| `playerinfo`, `stats` (`:НИК`) | экран с результатом и кнопкой «Назад» |
+| `inv`, `ender`, `item` (`:НИК`) | картинка новым сообщением |
+| `url:https://...` | ссылка |
 
-```yml
-code-ttl-seconds: 600
-notify-unlinked: true
-notify-cooldown-seconds: 60
+`%player%` подставляет выбранного игрока. Меню с `type: players` выводит игроков онлайн по `page-size` на страницу и кнопками «Назад/Далее».
+Заполнители **PlaceholderAPI** работают в тексте меню, в тексте кнопок, в `playerinfo` и `stats` (для выбранного игрока).
 
-mc-chat-allowlist:
-  - global
+## Настройки (`config.yml`)
 
-forward-as-linked-mc: true
-minecraft-format: "&#4DB8D9%mc_name% &#1E6E87► &#8FD3E8%text%"
+| Ключ | Назначение |
+|---|---|
+| `telegram-bot.auto-delete-seconds` | через сколько секунд бездействия удалять сообщения бота (0 = не удалять) |
+| `telegram-bot.interactive-buttons` | кнопки у инвентаря и эндер-сундука |
+| `telegram-bot.restrict-buttons-to-opener` | кнопки инвентаря, открытого командой, доступны только вызвавшему |
+| `telegram-commands.others-access` | кто смотрит чужих игроков: `linked` (любой привязанный), `admins` (только `admin-ids`), `none` |
+| `interactive.captions.*` | подписи под картинками, плейсхолдеры `%player%`, `%item%`, `%level%` |
+| `interactive.map-preview.enabled` / `.permission` | картинка карты вместо иконки (см. ниже) |
+| `interactive.painting-preview.enabled` | картина (painting) вместо иконки; ресурсы берутся из ICDiscordSRV, работает и из команд Telegram |
+| `interactive.render-placeholders.hide-message-if-only-placeholder` | не отправлять текст, если в нём только `[item]`/`[inv]`/`[ender]` |
+| `interactive.debug` | подробный лог обработки сообщений |
 
-discord-webhook-url: ""
-discord-avatar-url: "https://mc-heads.net/avatar/%uuid%/128.png"
-discord-message-format: "%text%\n-# из Telegram"
-```
+### Карты
+Карту можно показать настоящей картинкой, но **только** когда игрок делится ей из игры (`[item]`), в конфиге включено
+`interactive.map-preview.enabled` и у игрока есть право `tgbridgelinker.render.maps`. Через `/item`, `/inv`, `/ender`, меню и кнопки Telegram
+карты не рисуются никогда, там обычная иконка: в Telegram нельзя ограничить, кто и что увидит, а содержимое пользовательских карт
+может быть запрещённым.
 
-Дополнительно в конфиге настраиваются:
-- отдельный Telegram-бот (`telegram-bot`)
-- команды `/playerinfo`, `/inv`, `/ender`, `/item`, `/playerlist` (`telegram-commands`)
-- упоминания `!@Ник` и обработка `[item]/[inv]/[ender]` (`interactive`)
+## Права
 
-Плейсхолдеры для форматов сообщений: `%mc_name%`, `%text%`, `%tg_name%`, `%tg_id%`.
+| Право | По умолчанию | Назначение |
+|---|---|---|
+| `tgbridgelinker.use` | все | `/tg link`, `status`, `unlink` |
+| `tgbridgelinker.admin` | op | управление привязками, `/tg reload` |
+| `tgbridgelinker.telegram.commands` | все | команды бота |
+| `tgbridgelinker.render.maps` | op | картинка карты вместо иконки при `[item]` |
 
-## Сборка
+## Если что-то не работает
 
-В проекте есть `pom.xml` (Maven).
+1. Включите `interactive.debug: true`, повторите действие и посмотрите строки `[debug]` и `WARNING` в консоли.
+2. Картинка не приходит: добавлен ли второй бот в чат и тему, правильны ли `render-chat-ids`, есть ли у него право писать.
+3. Команды не удаляются из чата: боту нужно право удалять сообщения.
+4. После обновления лучше перезапустить сервер, а не перезагружать плагин через PlugManX.
 
-```bash
-mvn clean package
-```
+## Ограничения
 
-Готовый jar появится в `target/`.
-
-## Примечания
-
-- Обработчик `/link` в Telegram регистрируется через bot handler tgbridge. У TelegramBot нет API для снятия handler'а, поэтому частые PlugMan reload на живом сервере лучше не делать.
-- В webhook-режиме пересылаются текстовые сообщения и плейсхолдеры медиа. Сами файлы в Discord webhook не загружаются.
+- Hover и клик-действия InteractiveChat в Telegram не переносятся.
+- Содержимое контейнеров (шалкеры, мешки) внутри инвентаря не раскрывается.
+- Данные чужих игроков для `/inv`, `/ender`, `/item` берутся только у игроков онлайн.

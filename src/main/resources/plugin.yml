@@ -1,4 +1,4 @@
-﻿name: TgBridgeLinker
+name: TgBridgeLinker
 main: dev.lantern.tgbridgelinker.TgBridgeLinkerPlugin
 version: 2.0.0
 api-version: '1.19'
@@ -26,3 +26,6 @@ permissions:
   tgbridgelinker.telegram.commands:
     description: Use Telegram bot commands (/playerinfo, /inv, /ender, /item)
     default: true
+  tgbridgelinker.render.maps:
+    description: Show real map images (not icons) in Telegram when sharing a filled map with [item]
+    default: op

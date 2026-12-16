@@ -53,8 +53,28 @@ public final class InteractiveRenderService {
         }
     }
 
+    /** Обычный рендер (иконка/тултип). Карты как картинки здесь никогда не рисуются. */
     public byte[] renderItem(Player player, ItemStack item) throws Exception {
+        return renderItem(player, item, false);
+    }
+
+    /**
+     * allowMapImage: вместо иконки нарисовать содержимое карты. Передаётся только для предмета, которым игрок
+     * поделился из игры, и только если у него есть право (см. interactive.map-preview в config.yml).
+     */
+    public byte[] renderItem(Player player, ItemStack item, boolean allowMapImage) throws Exception {
         if (item == null) return null;
+        this.mapAllowed.set(allowMapImage);
+        try {
+            return renderItemInternal(player, item);
+        } finally {
+            this.mapAllowed.remove();
+        }
+    }
+
+    private final ThreadLocal<Boolean> mapAllowed = ThreadLocal.withInitial(() -> false);
+
+    private byte[] renderItemInternal(Player player, ItemStack item) throws Exception {
         if (isIcdsrAddonPresent()) {
             try {
                 // как в Discord: подробный тултип (название, чары, лор, атрибуты); иконка - запасной вариант
@@ -151,11 +171,30 @@ public final class InteractiveRenderService {
         Object result = render.invoke(null, components, key);
         if (!(result instanceof BufferedImage img)) return null;
         BufferedImage icon = null;
-        try {
-            icon = iconViaIcdsr(player, item);
-        } catch (Throwable ignored) {
+        boolean big = false;
+        if (mapAllowed.get()) {
+            try {
+                icon = mapImage(player, item);
+                big = icon != null;
+            } catch (Throwable t) {
+                plugin.getLogger().log(Level.WARNING, "Map render failed, using icon: " + t);
+            }
         }
-        return toPng(withIcon(upscale(img, 4), icon));
+        if (icon == null && plugin.getConfig().getBoolean("interactive.painting-preview.enabled", true)) {
+            try {
+                icon = paintingImage(item);
+                big = icon != null;
+            } catch (Throwable t) {
+                plugin.getLogger().log(Level.FINE, "Painting render failed, using icon: " + t);
+            }
+        }
+        if (icon == null) {
+            try {
+                icon = iconViaIcdsr(player, item);
+            } catch (Throwable ignored) {
+            }
+        }
+        return toPng(withIcon(upscale(img, 4), icon, big));
     }
 
     private BufferedImage iconViaIcdsr(Player player, ItemStack item) throws Exception {
@@ -168,18 +207,81 @@ public final class InteractiveRenderService {
         return result instanceof BufferedImage img ? img : null;
     }
 
+    /** Содержимое заполненной карты (все MapRenderer'ы, в том числе плагинов). Главный поток. */
+    private BufferedImage mapImage(Player player, ItemStack item) {
+        if (item.getType() != org.bukkit.Material.FILLED_MAP) return null;
+        if (!(item.getItemMeta() instanceof org.bukkit.inventory.meta.MapMeta meta) || !meta.hasMapView()) return null;
+        org.bukkit.map.MapView view = meta.getMapView();
+        if (view == null) return null;
+        ImageMapCanvas canvas = new ImageMapCanvas(view);
+        for (org.bukkit.map.MapRenderer renderer : view.getRenderers()) {
+            try {
+                renderer.render(view, canvas, player);
+            } catch (Throwable t) {
+                plugin.getLogger().log(Level.FINE, "Map renderer failed: " + t);
+            }
+        }
+        return canvas.image;
+    }
+
+    /** Вариант картины из предмета: компонент painting/variant (Paper 1.21.5+), запасной путь через строку компонентов. */
+    private static String paintingVariant(ItemStack item) {
+        try {
+            Class<?> types = Class.forName("io.papermc.paper.datacomponent.DataComponentTypes");
+            Class<?> valued = Class.forName("io.papermc.paper.datacomponent.DataComponentType$Valued");
+            Object type = types.getField("PAINTING_VARIANT").get(null);
+            Object art = ItemStack.class.getMethod("getData", valued).invoke(item, type);
+            if (art instanceof org.bukkit.Keyed keyed) return keyed.getKey().toString();
+        } catch (Throwable ignored) {
+        }
+        for (String method : new String[]{"getAsComponentString", "getAsString"}) {
+            try {
+                Object meta = item.getItemMeta();
+                Object text = meta.getClass().getMethod(method).invoke(meta);
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("variant[^a-z0-9_]*(?:([a-z0-9_.-]+):)?([a-z0-9_/.-]+)").matcher(String.valueOf(text));
+                if (m.find()) return (m.group(1) == null ? "minecraft" : m.group(1)) + ":" + m.group(2);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    /** Текстура картины из ресурсов ICDiscordSRV (ваниль + ресурспаки сервера). null, если вариант не найден. */
+    private BufferedImage paintingImage(ItemStack item) throws Exception {
+        if (item.getType() != org.bukkit.Material.PAINTING || resourceManager == null) return null;
+        String variant = paintingVariant(item);
+        if (variant == null) return null;
+        int colon = variant.indexOf(':');
+        String location = variant.substring(0, colon) + ":painting/" + variant.substring(colon + 1);
+        Object textures = resourceManager.getClass().getMethod("getTextureManager").invoke(resourceManager);
+        Method get = textures.getClass().getMethod("getTexture", String.class, boolean.class);
+        Object resource = get.invoke(textures, location, false);
+        if (resource == null) return null;
+        Object img = resource.getClass().getMethod("getTexture").invoke(resource);
+        return img instanceof BufferedImage b ? b : null;
+    }
+
     /** Как embed в Discord: иконка предмета сверху справа, ниже тултип. */
-    private static BufferedImage withIcon(BufferedImage tooltip, BufferedImage icon) {
+    private static BufferedImage withIcon(BufferedImage tooltip, BufferedImage icon, boolean bigMap) {
         if (icon == null) return tooltip;
-        int pad = 16, iconSize = 96;
-        BufferedImage out = new BufferedImage(tooltip.getWidth() + pad * 2,
-                tooltip.getHeight() + pad * 2 + iconSize + 8, BufferedImage.TYPE_INT_ARGB);
+        int pad = 16;
+        int iconW = 96, iconH = 96;
+        if (bigMap) { // карта или картина: крупно, с сохранением пропорций и целым масштабом (пиксель-арт)
+            double k = Math.min(384.0 / icon.getWidth(), 384.0 / icon.getHeight());
+            if (k >= 1) k = Math.floor(k);
+            iconW = Math.max(1, (int) Math.round(icon.getWidth() * k));
+            iconH = Math.max(1, (int) Math.round(icon.getHeight() * k));
+        }
+        int width = Math.max(tooltip.getWidth(), bigMap ? iconW : 0);
+        BufferedImage out = new BufferedImage(width + pad * 2,
+                tooltip.getHeight() + pad * 2 + iconH + 8, BufferedImage.TYPE_INT_ARGB);
         java.awt.Graphics2D g = out.createGraphics();
         g.setColor(new java.awt.Color(0x1E1F22));
         g.fillRect(0, 0, out.getWidth(), out.getHeight());
         g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-        g.drawImage(icon, out.getWidth() - pad - iconSize, pad, iconSize, iconSize, null);
-        g.drawImage(tooltip, pad, pad + iconSize + 8, null);
+        g.drawImage(icon, bigMap ? (out.getWidth() - iconW) / 2 : out.getWidth() - pad - iconW, pad, iconW, iconH, null);
+        g.drawImage(tooltip, pad, pad + iconH + 8, null);
         g.dispose();
         return out;
     }

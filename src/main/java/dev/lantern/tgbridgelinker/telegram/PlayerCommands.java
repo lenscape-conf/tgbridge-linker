@@ -69,7 +69,7 @@ public final class PlayerCommands {
                 }
                 boolean ender = base.equals("ender");
                 Bukkit.getScheduler().runTask(plugin, () -> bot.getViews().openInventory(chatId, threadId, p, ender,
-                        plugin.captionFor(ender ? "command-ender" : "command-inv", p, null)));
+                        plugin.captionFor(ender ? "command-ender" : "command-inv", p, null), fromId));
             }
             case "item" -> item(chatId, threadId, target, args, next);
             default -> { }
@@ -195,6 +195,26 @@ public final class PlayerCommands {
             }
         }
         return text;
+    }
+
+    /**
+     * Подставляет PlaceholderAPI в шаблон меню. Каждый %токен% заменяется отдельно, цвета убираются,
+     * а для HTML-текстов результат экранируется (теги <b> из шаблона остаются как есть).
+     * Нужен главный поток, поэтому вызывается через sync().
+     */
+    String fill(OfflinePlayer p, String template, boolean html) throws Exception {
+        if (p == null || template == null || template.indexOf('%') < 0) return template;
+        return sync(() -> {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("%[A-Za-z0-9_:.\\-]+%").matcher(template);
+            StringBuilder out = new StringBuilder();
+            while (m.find()) {
+                String token = m.group();
+                String value = plain(papi(p, token));
+                m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(value.equals(token) ? token : html ? escape(value) : value));
+            }
+            m.appendTail(out);
+            return out.toString();
+        });
     }
 
     private static String plain(String s) {

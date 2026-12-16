@@ -917,19 +917,27 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
                 java.util.regex.Pattern invPat = extractPlaceholderPattern(invPh);
                 java.util.regex.Pattern enderPat = extractPlaceholderPattern(enderPh);
 
-                if (itemPat != null && itemPat.matcher(out).find()) {
-                    renders.add(new RenderRequest("item", senderName, sender != null ? sender.getUniqueId() : senderUuid));
-                    if (getConfig().getBoolean("interactive.render-placeholders.replace-in-text", true)) out = itemPat.matcher(out).replaceAll("[item]");
-                    replacedAny = true;
+                // Рендерится только то, что в сообщении встретилось первым ([inv] [ender] -> только инвентарь).
+                // Остальные слова остаются в тексте как есть.
+                boolean replaceInText = getConfig().getBoolean("interactive.render-placeholders.replace-in-text", true);
+                String[] types = {"item", "inv", "ender"};
+                java.util.regex.Pattern[] pats = {itemPat, invPat, enderPat};
+                int firstPos = Integer.MAX_VALUE;
+                String firstType = null;
+                for (int i = 0; i < 3; i++) {
+                    if (pats[i] == null) continue;
+                    java.util.regex.Matcher fm = pats[i].matcher(out);
+                    if (fm.find() && fm.start() < firstPos) {
+                        firstPos = fm.start();
+                        firstType = types[i];
+                    }
                 }
-                if (invPat != null && invPat.matcher(out).find()) {
-                    renders.add(new RenderRequest("inv", senderName, sender != null ? sender.getUniqueId() : senderUuid));
-                    if (getConfig().getBoolean("interactive.render-placeholders.replace-in-text", true)) out = invPat.matcher(out).replaceAll("[inv]");
-                    replacedAny = true;
-                }
-                if (enderPat != null && enderPat.matcher(out).find()) {
-                    renders.add(new RenderRequest("ender", senderName, sender != null ? sender.getUniqueId() : senderUuid));
-                    if (getConfig().getBoolean("interactive.render-placeholders.replace-in-text", true)) out = enderPat.matcher(out).replaceAll("[ender]");
+                for (int i = 0; i < 3; i++) {
+                    if (pats[i] == null || !pats[i].matcher(out).find()) continue;
+                    if (types[i].equals(firstType)) {
+                        renders.add(new RenderRequest(types[i], senderName, sender != null ? sender.getUniqueId() : senderUuid));
+                    }
+                    if (replaceInText) out = pats[i].matcher(out).replaceAll(java.util.regex.Matcher.quoteReplacement("[" + types[i] + "]"));
                     replacedAny = true;
                 }
 
@@ -942,10 +950,9 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
                         java.util.regex.Matcher m = p.matcher(out);
                         if (!m.find()) continue;
                         if (getConfig().getBoolean("interactive.render-placeholders.replace-in-text", true)) {
-                            String matched = m.group();
-                            String replacement = extractCustomPlaceholderReplacement(v, matched);
-                            if (replacement == null) replacement = matched;
-                            out = p.matcher(out).replaceAll(java.util.regex.Matcher.quoteReplacement(replacement));
+                            final Player papiPlayer = sender;
+                            out = p.matcher(out).replaceAll(mr -> java.util.regex.Matcher.quoteReplacement(
+                                    resolveCustomReplacement(v, mr, papiPlayer)));
                         }
                         replacedAny = true;
                     }
@@ -990,6 +997,64 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
         return null;
     }
 
+    /**
+     * Текст замены кастомного плейсхолдера InteractiveChat. В новых версиях IC getReplaceText() возвращает adventure
+     * Component, а не строку (раньше это превращалось в "TextComponentImpl{...}"). Подставляем $1, $2..., PlaceholderAPI
+     * и убираем цветовые коды, так как в Telegram цветного текста нет.
+     */
+    private String resolveCustomReplacement(Object placeholder, java.util.regex.MatchResult mr, Player sender) {
+        String template = null;
+        try {
+            Object repl = placeholder.getClass().getMethod("getReplace").invoke(placeholder);
+            if (repl != null && Boolean.TRUE.equals(repl.getClass().getMethod("isEnabled").invoke(repl))) {
+                template = componentOrString(repl.getClass().getMethod("getReplaceText").invoke(repl));
+            }
+        } catch (Throwable ignored) {
+        }
+        if (template == null || template.isBlank()) {
+            try {
+                Object name = placeholder.getClass().getMethod("getName").invoke(placeholder);
+                if (name != null && !String.valueOf(name).isBlank()) template = String.valueOf(name);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (template == null || template.isBlank()) return mr.group();
+        for (int i = mr.groupCount(); i >= 1; i--) template = template.replace("$" + i, mr.group(i) == null ? "" : mr.group(i));
+        if (sender != null && template.indexOf('%') >= 0 && Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
+            try {
+                Class<?> api = Class.forName("me.clip.placeholderapi.PlaceholderAPI", true,
+                        Bukkit.getPluginManager().getPlugin("PlaceholderAPI").getClass().getClassLoader());
+                template = (String) api.getMethod("setPlaceholders", org.bukkit.OfflinePlayer.class, String.class).invoke(null, sender, template);
+            } catch (Throwable ignored) {
+            }
+        }
+        return template.replaceAll("(?i)[&§]x([&§][0-9a-f]){6}", "")
+                .replaceAll("&#[0-9a-fA-F]{6}", "")
+                .replaceAll("(?i)[&§][0-9a-fk-or]", "");
+    }
+
+    /** CharSequence -> строка, adventure Component -> простой текст (без стилей). */
+    private static String componentOrString(Object value) {
+        if (value == null) return null;
+        if (value instanceof CharSequence) return value.toString();
+        try {
+            Class<?> component = Class.forName("net.kyori.adventure.text.Component", true, value.getClass().getClassLoader());
+            if (component.isInstance(value)) {
+                Class<?> serializer = Class.forName("net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer",
+                        true, component.getClassLoader());
+                Object plain = serializer.getMethod("plainText").invoke(null);
+                for (Method m : serializer.getMethods()) {
+                    if (m.getName().equals("serialize") && m.getParameterCount() == 1 && m.getParameterTypes()[0] == component) {
+                        return (String) m.invoke(plain, value);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return String.valueOf(value);
+    }
+
+    @SuppressWarnings("unused")
     private String extractCustomPlaceholderReplacement(Object placeholder, String matched) {
         try {
             Method getReplace = placeholder.getClass().getMethod("getReplace");
@@ -1013,6 +1078,13 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
             if (name != null && !String.valueOf(name).isBlank()) return "[" + name + "]";
         } catch (Throwable ignored) {}
         return matched;
+    }
+
+    /** Картинка карты вместо иконки: включено в конфиге и есть право. Только для [item] из игрового чата. */
+    private boolean mapPreviewAllowed(Player player) {
+        if (!getConfig().getBoolean("interactive.map-preview.enabled", false)) return false;
+        String perm = getConfig().getString("interactive.map-preview.permission", "tgbridgelinker.render.maps");
+        return perm == null || perm.isBlank() || player.hasPermission(perm);
     }
 
     /** Подпись к картинке. kind: item | inv | ender | command-item | command-inv | command-ender. HTML уже экранирован. */
@@ -1070,7 +1142,7 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
                                 getLogger().warning("Cannot render [item]: player hand is empty (" + player.getName() + ")");
                                 return;
                             }
-                            png = interactiveRenderService.renderItem(player, hand);
+                            png = interactiveRenderService.renderItem(player, hand, mapPreviewAllowed(player));
                             caption = captionFor("item", player, hand);
                         }
                         default -> { return; }
