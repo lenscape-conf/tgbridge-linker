@@ -69,8 +69,20 @@ public final class TelegramBotService extends TelegramLongPollingBot {
     }
 
     public void shutdown() {
-        try { if (session != null) session.stop(); } catch (Throwable ignored) {}
-        scheduler.shutdownNow();
+        // DefaultBotSession.stop() can block on the server thread (long polling). Never block disable.
+        try {
+            DefaultBotSession s = session;
+            session = null;
+            if (s != null) {
+                Thread t = new Thread(() -> {
+                    try { s.stop(); } catch (Throwable ignored) {}
+                }, "tgbridge-linker-tg-stop");
+                t.setDaemon(true);
+                t.start();
+                try { t.join(1500); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            }
+        } catch (Throwable ignored) {}
+        try { scheduler.shutdownNow(); } catch (Throwable ignored) {}
     }
 
     @Override

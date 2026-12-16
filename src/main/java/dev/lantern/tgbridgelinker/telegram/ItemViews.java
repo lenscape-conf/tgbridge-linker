@@ -250,8 +250,9 @@ public final class ItemViews {
         if (viewer == null && !Bukkit.getOnlinePlayers().isEmpty()) viewer = Bukkit.getOnlinePlayers().iterator().next();
         if (viewer == null) return "На сервере нет игроков";
         Player renderer = viewer;
+        final boolean allowMap = plugin.cfgBool("interactive.map-preview.enabled", false);
         byte[] png = Bukkit.getScheduler().callSyncMethod(plugin,
-                (Callable<byte[]>) () -> plugin.getInteractiveRenderService().renderItem(renderer, item)).get(15, TimeUnit.SECONDS);
+                (Callable<byte[]>) () -> plugin.getInteractiveRenderService().renderItem(renderer, item, allowMap)).get(15, TimeUnit.SECONDS);
         if (png == null) return "Не удалось нарисовать предмет";
         v.selected = idx;
         v.page = list.indexOf(idx) / PAGE_SIZE;

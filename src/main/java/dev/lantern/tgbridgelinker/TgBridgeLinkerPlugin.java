@@ -762,13 +762,17 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
                     if (getConfig().getBoolean("interactive.debug", false)) {
                         getLogger().info("[debug] placeholders found=" + (pr.renders() == null ? 0 : pr.renders().size()) + " newText=" + text);
                     }
-                    if (pr.hasRenderRequests() && telegramBotService != null && getConfig().getBoolean("interactive.render-placeholders.render-images", true)) {
-                        schedulePlaceholderRenders(pr);
-                        if (getConfig().getBoolean("interactive.render-placeholders.hide-message-if-only-placeholder", true)
-                                && onlyRenderTokens(text)) {
-                            // в Telegram приходит только картинка, без текстового "Ник › [item]"
-                            cancelEvent(event);
-                            return;
+                    if (pr.hasRenderRequests() && getConfig().getBoolean("interactive.render-placeholders.render-images", true)) {
+                        if (telegramBotService == null) {
+                            getLogger().warning("Placeholder render requested but Telegram bot service is not started (check telegram-bot.enabled/token).");
+                        } else {
+                            boolean dispatched = schedulePlaceholderRenders(pr);
+                            if (dispatched && getConfig().getBoolean("interactive.render-placeholders.hide-message-if-only-placeholder", true)
+                                    && onlyRenderTokens(text)) {
+                                // Send only the render to Telegram, keep the MC-side message as-is.
+                                cancelEvent(event);
+                                return;
+                            }
                         }
                     }
                 }
@@ -1061,27 +1065,80 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
                 .replaceAll("(?i)[&§][0-9a-fk-or]", "");
     }
 
-    /** CharSequence -> строка, adventure Component -> простой текст (без стилей). */
+    /** CharSequence -> plain string, Adventure Component -> plain text (never toString() dump). */
     private static String componentOrString(Object value) {
         if (value == null) return null;
         if (value instanceof CharSequence) return value.toString();
-        try {
-            Class<?> component = Class.forName("net.kyori.adventure.text.Component", true, value.getClass().getClassLoader());
-            if (component.isInstance(value)) {
-                Class<?> serializer = Class.forName("net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer",
-                        true, component.getClassLoader());
+        String plain = serializeAdventureComponent(value);
+        if (plain != null) return plain;
+        String s = String.valueOf(value);
+        if (looksLikeComponentDump(s)) {
+            String extracted = reflectiveComponentText(value);
+            return extracted != null ? extracted : "";
+        }
+        return s;
+    }
+
+    private static String serializeAdventureComponent(Object value) {
+        ClassLoader[] loaders = new ClassLoader[] {
+                value.getClass().getClassLoader(),
+                Thread.currentThread().getContextClassLoader(),
+                TgBridgeLinkerPlugin.class.getClassLoader()
+        };
+        for (ClassLoader cl : loaders) {
+            if (cl == null) continue;
+            try {
+                Class<?> component = Class.forName("net.kyori.adventure.text.Component", false, cl);
+                if (!component.isInstance(value)) continue;
+                Class<?> serializer = Class.forName("net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer", false, cl);
                 Object plain = serializer.getMethod("plainText").invoke(null);
-                for (Method m : serializer.getMethods()) {
-                    if (m.getName().equals("serialize") && m.getParameterCount() == 1 && m.getParameterTypes()[0] == component) {
-                        return (String) m.invoke(plain, value);
-                    }
-                }
+                Method serialize = serializer.getMethod("serialize", component);
+                Object out = serialize.invoke(plain, value);
+                if (out != null) return String.valueOf(out);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static boolean looksLikeComponentDump(String s) {
+        if (s == null) return false;
+        return s.startsWith("TextComponentImpl{") || s.startsWith("TranslatableComponentImpl{")
+                || s.startsWith("KeybindComponentImpl{") || s.startsWith("ScoreComponentImpl{")
+                || s.startsWith("SelectorComponentImpl{") || s.startsWith("NBTComponentImpl{")
+                || (s.contains("ComponentImpl{") && s.contains("style="));
+    }
+
+    /** Last-resort readable text extraction when Adventure serializer is unavailable. */
+    private static String reflectiveComponentText(Object value) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            appendComponentText(value, sb, 0);
+            String out = sb.toString().trim();
+            return out.isEmpty() ? null : out;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void appendComponentText(Object value, StringBuilder sb, int depth) throws Exception {
+        if (value == null || depth > 8) return;
+        try {
+            Method content = value.getClass().getMethod("content");
+            Object c = content.invoke(value);
+            if (c instanceof String s && !s.isEmpty()) sb.append(s);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Method children = value.getClass().getMethod("children");
+            Object ch = children.invoke(value);
+            if (ch instanceof java.util.List<?> list) {
+                for (Object child : list) appendComponentText(child, sb, depth + 1);
             }
         } catch (Throwable ignored) {
         }
-        return String.valueOf(value);
     }
-
     @SuppressWarnings("unused")
     private String extractCustomPlaceholderReplacement(Object placeholder, String matched) {
         try {
@@ -1133,12 +1190,12 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
                 .replace("%level%", String.valueOf(player.getLevel())));
     }
 
-    private void schedulePlaceholderRenders(PlaceholderProcessResult pr) {
-        if (telegramBotService == null || pr == null || !pr.hasRenderRequests()) return;
+    private boolean schedulePlaceholderRenders(PlaceholderProcessResult pr) {
+        if (telegramBotService == null || pr == null || !pr.hasRenderRequests()) return false;
         java.util.List<ChatTarget> chats = getRenderChatTargets();
         if (chats.isEmpty()) {
             getLogger().warning("Interactive placeholder detected, but telegram-bot.render-chat-ids/allowed-chat-ids is empty; cannot send render.");
-            return;
+            return false;
         }
         for (RenderRequest req : pr.renders()) {
             Bukkit.getScheduler().runTask(this, () -> {
@@ -1170,7 +1227,12 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
                                 getLogger().warning("Cannot render [item]: player hand is empty (" + player.getName() + ")");
                                 return;
                             }
-                            png = interactiveRenderService.renderItem(player, hand, mapPreviewAllowed(player));
+                            boolean allowMap = mapPreviewAllowed(player);
+                            if (hand.getType() == org.bukkit.Material.FILLED_MAP && !allowMap) {
+                                getLogger().warning("Map preview skipped for " + player.getName() + ": enable interactive.map-preview.enabled and grant "
+                                        + getConfig().getString("interactive.map-preview.permission", "tgbridgelinker.render.maps"));
+                            }
+                            png = interactiveRenderService.renderItem(player, hand, allowMap);
                             caption = captionFor("item", player, hand);
                         }
                         default -> { return; }
@@ -1187,9 +1249,15 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
                     }
                 } catch (Throwable t) {
                     getLogger().log(Level.WARNING, "Render dispatch failed: " + t.getMessage(), t);
+                    try {
+                        for (ChatTarget chat : chats) {
+                            telegramBotService.sendAutoDelete(chat.chatId(), chat.threadId(), "<i>(Image render failed)</i>");
+                        }
+                    } catch (Throwable ignored) {}
                 }
             });
         }
+        return true;
     }
 
     private String replaceKeywords(String text, java.util.List<String> keywords, String replacement) {

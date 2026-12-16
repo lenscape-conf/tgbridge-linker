@@ -53,14 +53,13 @@ public final class InteractiveRenderService {
         }
     }
 
-    /** Обычный рендер (иконка/тултип). Карты как картинки здесь никогда не рисуются. */
+    /** Simple item render. Maps/images are rendered only when allowMapImage is true. */
     public byte[] renderItem(Player player, ItemStack item) throws Exception {
         return renderItem(player, item, false);
     }
 
     /**
-     * allowMapImage: вместо иконки нарисовать содержимое карты. Передаётся только для предмета, которым игрок
-     * поделился из игры, и только если у него есть право (см. interactive.map-preview в config.yml).
+     * allowMapImage: render actual map image only for explicit [item] usage when enabled by config/permission.
      */
     public byte[] renderItem(Player player, ItemStack item, boolean allowMapImage) throws Exception {
         if (item == null) return null;
@@ -77,7 +76,6 @@ public final class InteractiveRenderService {
     private byte[] renderItemInternal(Player player, ItemStack item) throws Exception {
         if (isIcdsrAddonPresent()) {
             try {
-                // как в Discord: подробный тултип (название, чары, лор, атрибуты); иконка - запасной вариант
                 byte[] tooltip = renderTooltipViaIcdsr(player, item);
                 if (tooltip != null) return tooltip;
             } catch (Throwable t) {
@@ -106,7 +104,7 @@ public final class InteractiveRenderService {
         return null;
     }
 
-    /** Название предмета на языке ICDSRA (как в Discord), без цветовых кодов. */
+    /** Item display name like ICDSRA uses. */
     public String itemName(Player player, ItemStack item) {
         try {
             if (isIcdsrAddonPresent()) {
@@ -176,8 +174,13 @@ public final class InteractiveRenderService {
             try {
                 icon = mapImage(player, item);
                 big = icon != null;
+                if (icon == null) {
+                    plugin.getLogger().warning("Map preview produced no image for " + item.getType()
+                            + " (mapView=" + (item.getItemMeta() instanceof org.bukkit.inventory.meta.MapMeta mm && (mm.hasMapView() || mm.hasMapId()))
+                            + "). Falling back to item icon.");
+                }
             } catch (Throwable t) {
-                plugin.getLogger().log(Level.WARNING, "Map render failed, using icon: " + t);
+                plugin.getLogger().log(Level.WARNING, "Map render failed, using icon: " + t, t);
             }
         }
         if (icon == null && plugin.getConfig().getBoolean("interactive.painting-preview.enabled", true)) {
@@ -207,24 +210,132 @@ public final class InteractiveRenderService {
         return result instanceof BufferedImage img ? img : null;
     }
 
-    /** Содержимое заполненной карты (все MapRenderer'ы, в том числе плагинов). Главный поток. */
+    /** Render actual filled-map pixels (DrMap/custom renderers included). */
     private BufferedImage mapImage(Player player, ItemStack item) {
         if (item.getType() != org.bukkit.Material.FILLED_MAP) return null;
-        if (!(item.getItemMeta() instanceof org.bukkit.inventory.meta.MapMeta meta) || !meta.hasMapView()) return null;
+        if (!(item.getItemMeta() instanceof org.bukkit.inventory.meta.MapMeta meta)) return null;
         org.bukkit.map.MapView view = meta.getMapView();
+        if (view == null) {
+            try {
+                if (meta.hasMapId()) view = org.bukkit.Bukkit.getMap(meta.getMapId());
+            } catch (Throwable ignored) {
+            }
+        }
         if (view == null) return null;
         ImageMapCanvas canvas = new ImageMapCanvas(view);
-        for (org.bukkit.map.MapRenderer renderer : view.getRenderers()) {
-            try {
-                renderer.render(view, canvas, player);
-            } catch (Throwable t) {
+        java.util.List<org.bukkit.map.MapRenderer> renderers = new java.util.ArrayList<>(view.getRenderers());
+        for (org.bukkit.map.MapRenderer renderer : renderers) {
+            try { renderer.initialize(view); } catch (Throwable ignored) {}
+            try { renderer.render(view, canvas, player); } catch (Throwable t) {
                 plugin.getLogger().log(Level.FINE, "Map renderer failed: " + t);
             }
         }
-        return canvas.image;
+        BufferedImage img = canvas.snapshot();
+        if (isMostlyBlank(img)) {
+            // Some renderers (e.g. DrMap) keep an internal "already rendered" flag and skip redraw.
+            // Try resetting common flags, then render again.
+            for (org.bukkit.map.MapRenderer renderer : renderers) {
+                resetRendererFlags(renderer);
+            }
+            for (org.bukkit.map.MapRenderer renderer : renderers) {
+                try { renderer.render(view, canvas, player); } catch (Throwable ignored) {}
+            }
+            img = canvas.snapshot();
+        }
+        if (isMostlyBlank(img)) {
+            // Fallback: extract the image directly from renderer fields (DrMap stores java.awt.Image image).
+            img = extractRendererImage(renderers);
+        }
+        return isMostlyBlank(img) ? null : img;
     }
 
-    /** Вариант картины из предмета: компонент painting/variant (Paper 1.21.5+), запасной путь через строку компонентов. */
+    private static void resetRendererFlags(Object renderer) {
+        if (renderer == null) return;
+        for (String name : new String[]{"rendered", "hasRendered", "dirty", "render"}) {
+            try {
+                Field f = renderer.getClass().getDeclaredField(name);
+                f.setAccessible(true);
+                if (f.getType() == boolean.class) f.setBoolean(renderer, name.equals("dirty"));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static BufferedImage extractRendererImage(java.util.List<org.bukkit.map.MapRenderer> renderers) {
+        for (org.bukkit.map.MapRenderer r : renderers) {
+            BufferedImage img = reflectImage(r);
+            if (img != null && !isMostlyBlank(img)) return img;
+        }
+        return null;
+    }
+
+    private static BufferedImage reflectImage(Object obj) {
+        if (obj == null) return null;
+        // Known method/field names first.
+        for (String name : new String[]{"getImage", "image", "getArtwork", "artwork", "picture", "getPicture", "cachedImage", "mapImage"}) {
+            try {
+                Object v = null;
+                try {
+                    Method m = obj.getClass().getMethod(name);
+                    v = m.invoke(obj);
+                } catch (NoSuchMethodException e) {
+                    Field f = obj.getClass().getDeclaredField(name);
+                    f.setAccessible(true);
+                    v = f.get(obj);
+                }
+                BufferedImage bi = toBufferedImage(v);
+                if (bi != null) return bi;
+            } catch (Throwable ignored) {
+            }
+        }
+        // Scan all declared fields.
+        for (Field f : obj.getClass().getDeclaredFields()) {
+            try {
+                f.setAccessible(true);
+                Object v = f.get(obj);
+                BufferedImage bi = toBufferedImage(v);
+                if (bi != null) return bi;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static BufferedImage toBufferedImage(Object v) {
+        if (v == null) return null;
+        try {
+            if (v instanceof BufferedImage bi) {
+                return (bi.getWidth() > 0 && bi.getHeight() > 0) ? bi : null;
+            }
+            if (v instanceof java.awt.Image img) {
+                int w = img.getWidth(null);
+                int h = img.getHeight(null);
+                if (w <= 0 || h <= 0) return null;
+                BufferedImage bi = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+                java.awt.Graphics2D g = bi.createGraphics();
+                g.drawImage(img, 0, 0, null);
+                g.dispose();
+                return bi;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static boolean isMostlyBlank(BufferedImage img) {
+        if (img == null) return true;
+        int opaque = 0, total = 0;
+        for (int y = 0; y < img.getHeight(); y += 2) {
+            for (int x = 0; x < img.getWidth(); x += 2) {
+                total++;
+                int a = (img.getRGB(x, y) >>> 24) & 0xFF;
+                if (a > 8) opaque++;
+            }
+        }
+        return total == 0 || opaque < Math.max(10, total / 100);
+    }
+
+    /** Painting variant key from item (Paper 1.21.5+ data component, with legacy fallback). */
     private static String paintingVariant(ItemStack item) {
         try {
             Class<?> types = Class.forName("io.papermc.paper.datacomponent.DataComponentTypes");
@@ -247,7 +358,7 @@ public final class InteractiveRenderService {
         return null;
     }
 
-    /** Текстура картины из ресурсов ICDiscordSRV (ваниль + ресурспаки сервера). null, если вариант не найден. */
+    /** Painting image from ICDiscordSRV resource pack textures. */
     private BufferedImage paintingImage(ItemStack item) throws Exception {
         if (item.getType() != org.bukkit.Material.PAINTING || resourceManager == null) return null;
         String variant = paintingVariant(item);
@@ -262,12 +373,11 @@ public final class InteractiveRenderService {
         return img instanceof BufferedImage b ? b : null;
     }
 
-    /** Как embed в Discord: иконка предмета сверху справа, ниже тултип. */
     private static BufferedImage withIcon(BufferedImage tooltip, BufferedImage icon, boolean bigMap) {
         if (icon == null) return tooltip;
         int pad = 16;
         int iconW = 96, iconH = 96;
-        if (bigMap) { // карта или картина: крупно, с сохранением пропорций и целым масштабом (пиксель-арт)
+        if (bigMap) {
             double k = Math.min(384.0 / icon.getWidth(), 384.0 / icon.getHeight());
             if (k >= 1) k = Math.floor(k);
             iconW = Math.max(1, (int) Math.round(icon.getWidth() * k));
@@ -286,7 +396,6 @@ public final class InteractiveRenderService {
         return out;
     }
 
-    /** Пиксельная графика Minecraft: увеличиваем без сглаживания, иначе в Telegram картинка мелкая. */
     private static BufferedImage upscale(BufferedImage src, int k) {
         BufferedImage out = new BufferedImage(src.getWidth() * k, src.getHeight() * k, BufferedImage.TYPE_INT_ARGB);
         java.awt.Graphics2D g = out.createGraphics();
@@ -323,7 +432,6 @@ public final class InteractiveRenderService {
         return imageResultToBytes(result);
     }
 
-    /** Перегрузка ровно с двумя параметрами: (first, OfflineICPlayer). */
     private static Method exact(Class<?> cls, String name, Class<?> first) {
         for (Method m : cls.getMethods()) {
             Class<?>[] p = m.getParameterTypes();
@@ -344,7 +452,7 @@ public final class InteractiveRenderService {
             else if (p == boolean.class || p == Boolean.class) args[i] = Boolean.TRUE;
             else if (p == int.class || p == Integer.class) args[i] = Integer.valueOf(0);
             else if (p == long.class || p == Long.class) args[i] = Long.valueOf(0L);
-            else if (p.getName().contains("Component")) args[i] = null; // title can be null
+            else if (p.getName().contains("Component")) args[i] = null;
             else args[i] = null;
         }
         return args;

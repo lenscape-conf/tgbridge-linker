@@ -7,14 +7,21 @@ import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.image.BufferedImage;
 
-/** Холст 128x128, на который отрисовываются MapRenderer'ы карты (ванильные и плагинов вроде ImageOnMap). */
+/** 128x128 canvas used to capture rendered map pixels from MapRenderer implementations (incl. DrMap/ImageFrame). */
 final class ImageMapCanvas implements MapCanvas {
     final BufferedImage image = new BufferedImage(128, 128, BufferedImage.TYPE_INT_ARGB);
     private final MapView view;
+    private final Graphics2D graphics = image.createGraphics();
     private MapCursorCollection cursors = new MapCursorCollection();
 
     ImageMapCanvas(MapView view) {
         this.view = view;
+        graphics.setColor(new Color(0, 0, 0, 0));
+        graphics.fillRect(0, 0, 128, 128);
+    }
+
+    BufferedImage snapshot() {
+        return image;
     }
 
     private static boolean in(int x, int y) { return x >= 0 && y >= 0 && x < 128 && y < 128; }
@@ -47,12 +54,10 @@ final class ImageMapCanvas implements MapCanvas {
     @Override public byte getBasePixel(int x, int y) { return getPixel(x, y); }
 
     @Override public void drawImage(int x, int y, Image img) {
-        Graphics2D g = image.createGraphics();
-        g.drawImage(img, x, y, null);
-        g.dispose();
+        graphics.drawImage(img, x, y, null);
     }
 
     @Override public void drawText(int x, int y, MapFont font, String text) {
-        // подписи на картах не рисуем: нужен шрифт MapFont, на изображении карты они редки
+        // Not needed for map image capture.
     }
 }
