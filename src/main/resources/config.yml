@@ -140,7 +140,11 @@ interactive:
 
 messages:
   only-player: "&#1E6E87► &#8FD3E8Эту команду можно использовать только игроку."
-  code-created: "&#1E6E87► &#8FD3E8Код привязки: &#4DB8D9%code%&#8FD3E8. Отправь в Telegram: &#4DB8D9/link %code% &#1E6E87(код действует %minutes% мин.)"
+  code-created: |-
+    &#1E6E87› &#8FD3E8Код для привязки Telegram: &#4DB8D9%code%
+    &#1E6E87› &#8FD3E81. Открой в Telegram бота &#4DB8D9@lenscapebot
+    &#1E6E87› &#8FD3E82. Отправь ему команду: &#4DB8D9/link %code%
+    &#1E6E87› &#8FD3E8Код действует &#4DB8D9%minutes% мин.
   already-linked: "&#1E6E87► &#8FD3E8Этот аккаунт уже привязан к Telegram &#4DB8D9%tg_name% &#1E6E87(%tg_id%)&#8FD3E8. Сначала &#4DB8D9/tg unlink&#8FD3E8."
   status-linked: "&#1E6E87► &#8FD3E8Привязан к Telegram: &#4DB8D9%tg_name% &#1E6E87(%tg_id%)&#8FD3E8."
   status-not-linked: "&#1E6E87► &#8FD3E8Telegram не привязан. Используй &#4DB8D9/tg link&#8FD3E8."

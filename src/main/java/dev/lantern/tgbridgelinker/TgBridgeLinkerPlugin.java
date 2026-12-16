@@ -14,6 +14,10 @@ import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import dev.lantern.tgbridgelinker.interactive.InteractiveRenderService;
 import dev.lantern.tgbridgelinker.telegram.TelegramBotService;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
 import java.io.File;
 import java.io.IOException;
@@ -151,9 +155,9 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
 
         // /tg ...
         if (args.length == 0) {
-            sender.sendMessage(colorize("&#1E6E87â€º &#8FD3E8Ð˜ÑÐ¿Ð¾Ð»ÑŒÐ·Ð¾Ð²Ð°Ð½Ð¸Ðµ: &#4DB8D9/tg link&#8FD3E8, &#4DB8D9/tg status&#8FD3E8, &#4DB8D9/tg unlink"));
+            sender.sendMessage(colorize("&#1E6E87› &#8FD3E8Использование: &#4DB8D9/tg link&#8FD3E8, &#4DB8D9/tg status&#8FD3E8, &#4DB8D9/tg unlink"));
             if (sender.hasPermission("tgbridgelinker.admin")) {
-                sender.sendMessage(colorize("&#1E6E87â€º &#8FD3E8ÐÐ´Ð¼Ð¸Ð½: &#4DB8D9/tg reload&#8FD3E8, &#4DB8D9/tg info <Ð½Ð¸Ðº|tgId>&#8FD3E8, &#4DB8D9/tg unlink <Ð½Ð¸Ðº|tgId>"));
+                sender.sendMessage(colorize("&#1E6E87› &#8FD3E8Админ: &#4DB8D9/tg reload&#8FD3E8, &#4DB8D9/tg info <ник|tgId>&#8FD3E8, &#4DB8D9/tg unlink <ник|tgId>"));
             }
             return true;
         }
@@ -171,13 +175,13 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
             case "reload" -> { return handleAdminReload(sender); }
             case "info" -> {
                 if (args.length < 2) {
-                    sender.sendMessage(colorize("&#1E6E87â€º &#8FD3E8Ð˜ÑÐ¿Ð¾Ð»ÑŒÐ·Ð¾Ð²Ð°Ð½Ð¸Ðµ: &#4DB8D9/tg info <Ð½Ð¸Ðº|tgId|uuid>"));
+                    sender.sendMessage(colorize("&#1E6E87› &#8FD3E8Использование: &#4DB8D9/tg info <ник|tgId|uuid>"));
                     return true;
                 }
                 return handleAdminInfo(sender, args[1]);
             }
             default -> {
-                sender.sendMessage(colorize("&#1E6E87â€º &#8FD3E8ÐÐµÐ¸Ð·Ð²ÐµÑÑ‚Ð½Ð°Ñ ÐºÐ¾Ð¼Ð°Ð½Ð´Ð°. Ð˜ÑÐ¿Ð¾Ð»ÑŒÐ·ÑƒÐ¹ &#4DB8D9/tg link&#8FD3E8."));
+                sender.sendMessage(colorize("&#1E6E87› &#8FD3E8Неизвестная команда. Используй &#4DB8D9/tg link&#8FD3E8."));
                 return true;
             }
         }
@@ -207,10 +211,34 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
         long expiresAt = Instant.now().getEpochSecond() + getConfig().getLong("code-ttl-seconds", 600);
         pendingByCode.put(code, new PendingLink(player.getUniqueId(), player.getName(), expiresAt));
         long minutes = Math.max(1, (expiresAt - Instant.now().getEpochSecond()) / 60);
-        player.sendMessage(msg("code-created")
-                .replace("%code%", code)
-                .replace("%minutes%", String.valueOf(minutes)));
+
+        String botUsername = getConfig().getString("telegram-bot.username", "lenscapebot");
+        if (botUsername == null || botUsername.isBlank()) botUsername = "lenscapebot";
+        botUsername = botUsername.startsWith("@") ? botUsername.substring(1) : botUsername;
+        String botUrl = "https://t.me/" + botUsername;
+        String linkCommand = "/link " + code;
+
+        Component message = Component.empty()
+                .append(legacyMsg("&#1E6E87› &#8FD3E8Код для привязки Telegram: &#4DB8D9" + code))
+                .append(Component.newline())
+                .append(legacyMsg("&#1E6E87› &#8FD3E81. Открой в Telegram бота "))
+                .append(legacyMsg("&#4DB8D9@" + botUsername)
+                        .clickEvent(ClickEvent.openUrl(botUrl))
+                        .hoverEvent(HoverEvent.showText(legacyMsg("&#8FD3E8Открыть бота в Telegram"))))
+                .append(Component.newline())
+                .append(legacyMsg("&#1E6E87› &#8FD3E82. Отправь ему команду: "))
+                .append(legacyMsg("&#4DB8D9" + linkCommand)
+                        .clickEvent(ClickEvent.copyToClipboard(linkCommand))
+                        .hoverEvent(HoverEvent.showText(legacyMsg("&#8FD3E8Нажми, чтобы скопировать команду"))))
+                .append(Component.newline())
+                .append(legacyMsg("&#1E6E87› &#8FD3E8Код действует &#4DB8D9" + minutes + " мин&#8FD3E8."));
+
+        player.sendMessage(message);
         return true;
+    }
+
+    private Component legacyMsg(String text) {
+        return LegacyComponentSerializer.legacySection().deserialize(colorize(text));
     }
 
     private boolean handleStatus(CommandSender sender) {
@@ -310,7 +338,7 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
         if (sub.equals("reload")) return handleAdminReload(sender);
         if (sub.equals("info") && args.length >= 2) return handleAdminInfo(sender, args[1]);
         if (sub.equals("unlink") && args.length >= 2) return handleAdminUnlink(sender, args[1]);
-        sender.sendMessage(colorize("&#1E6E87â€º &#8FD3E8Ð˜ÑÐ¿Ð¾Ð»ÑŒÐ·Ð¾Ð²Ð°Ð½Ð¸Ðµ: &#4DB8D9/tg reload&#8FD3E8, &#4DB8D9/tg info <Ð½Ð¸Ðº|tgId>&#8FD3E8, &#4DB8D9/tg unlink <Ð½Ð¸Ðº|tgId>"));
+        sender.sendMessage(colorize("&#1E6E87› &#8FD3E8Использование: &#4DB8D9/tg reload&#8FD3E8, &#4DB8D9/tg info <ник|tgId>&#8FD3E8, &#4DB8D9/tg unlink <ник|tgId>"));
         return true;
     }
 
@@ -817,7 +845,7 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
             Bukkit.getScheduler().runTask(this, () -> {
                 Player online = Bukkit.getPlayer(pending.uuid);
                 if (online != null && online.isOnline()) {
-                    online.sendMessage(colorize("&#1E6E87â€º &#8FD3E8Telegram Ð¿Ñ€Ð¸Ð²ÑÐ·Ð°Ð½: &#4DB8D9" + tgNameFinal + " &#1E6E87(id " + tgId + ")"));
+                    online.sendMessage(colorize("&#1E6E87› &#8FD3E8Telegram привязан: &#4DB8D9" + tgNameFinal + " &#1E6E87(id " + tgId + ")"));
                 }
             });
             getLogger().info("Linked TG " + tgId + " (" + tgName + ") to MC " + pending.playerName + " (" + pending.uuid + ")");
@@ -1251,21 +1279,21 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
 
     private String detectMediaPlaceholder(Object tgMessage) {
         try {
-            if (invokeNoArg(tgMessage, "getPhoto") != null) return "[Ð¤Ð¾Ñ‚Ð¾]";
-            if (invokeNoArg(tgMessage, "getVideo") != null) return "[Ð’Ð¸Ð´ÐµÐ¾]";
-            if (invokeNoArg(tgMessage, "getVideoNote") != null) return "[ÐšÑ€ÑƒÐ¶Ð¾Ðº]";
-            if (invokeNoArg(tgMessage, "getVoice") != null) return "[Ð“Ð¾Ð»Ð¾ÑÐ¾Ð²Ð¾Ðµ]";
-            if (invokeNoArg(tgMessage, "getAudio") != null) return "[ÐÑƒÐ´Ð¸Ð¾]";
-            if (invokeNoArg(tgMessage, "getDocument") != null) return "[Ð¤Ð°Ð¹Ð»]";
-            if (invokeNoArg(tgMessage, "getSticker") != null) return "[Ð¡Ñ‚Ð¸ÐºÐµÑ€]";
+            if (invokeNoArg(tgMessage, "getPhoto") != null) return "[Фото]";
+            if (invokeNoArg(tgMessage, "getVideo") != null) return "[Видео]";
+            if (invokeNoArg(tgMessage, "getVideoNote") != null) return "[Кружок]";
+            if (invokeNoArg(tgMessage, "getVoice") != null) return "[Голосовое]";
+            if (invokeNoArg(tgMessage, "getAudio") != null) return "[Аудио]";
+            if (invokeNoArg(tgMessage, "getDocument") != null) return "[Файл]";
+            if (invokeNoArg(tgMessage, "getSticker") != null) return "[Стикер]";
             if (invokeNoArg(tgMessage, "getAnimation") != null) return "[GIF]";
             Object poll = invokeNoArg(tgMessage, "getPoll");
             if (poll != null) {
                 try {
                     Object q = poll.getClass().getMethod("getQuestion").invoke(poll);
-                    if (q != null && !String.valueOf(q).isBlank()) return "[ÐžÐ¿Ñ€Ð¾Ñ: " + q + "]";
+                    if (q != null && !String.valueOf(q).isBlank()) return "[Опрос: " + q + "]";
                 } catch (Throwable ignored) {}
-                return "[ÐžÐ¿Ñ€Ð¾Ñ]";
+                return "[Опрос]";
             }
         } catch (Throwable ignored) {}
         return null;
@@ -1290,7 +1318,7 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
         String mcText = (replyPrefixMc == null || replyPrefixMc.isBlank()) ? text : (replyPrefixMc + " " + text);
         String dcText = (replyPrefixDiscord == null || replyPrefixDiscord.isBlank()) ? text : (replyPrefixDiscord + "\n" + text);
 
-        String mcFormat = getConfig().getString("minecraft-format", "&#4DB8D9%mc_name% &#1E6E87â€º &#8FD3E8%text%");
+        String mcFormat = getConfig().getString("minecraft-format", "&#4DB8D9%mc_name% &#1E6E87› &#8FD3E8%text%");
         String mcMsg = colorize(mcFormat
                 .replace("%mc_name%", mcName)
                 .replace("%text%", mcText)
@@ -1317,7 +1345,7 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
             String avatar = getConfig().getString("discord-avatar-url", "https://mc-heads.net/avatar/%uuid%/128.png")
                     .replace("%uuid%", uuid)
                     .replace("%name%", mcName);
-            String content = getConfig().getString("discord-message-format", "%text%\n-# Ð¸Ð· Telegram")
+            String content = getConfig().getString("discord-message-format", "%text%\n-# из Telegram")
                     .replace("%mc_name%", mcName)
                     .replace("%text%", dcText)
                     .replace("%tg_name%", tgNameFinal)
@@ -1360,14 +1388,14 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
 
             Method getSenderName = reply.getClass().getMethod("getSenderName");
             String sender = String.valueOf(getSenderName.invoke(reply));
-            if (sender == null || sender.isBlank() || "null".equals(sender)) sender = "ÑÐ¾Ð¾Ð±Ñ‰ÐµÐ½Ð¸Ðµ";
+            if (sender == null || sender.isBlank() || "null".equals(sender)) sender = "сообщение";
             sender = sender.replace("\n", " ").trim();
 
-            // If replying to a bridged bot message (e.g. "Player â€º text"), show the original player name.
+            // If replying to a bridged bot message (e.g. "Player › text"), show the original player name.
             String replyText = extractEffectiveText(reply);
             if (replyText != null) {
                 String rt = replyText.replace("\n", " ").trim();
-                int sep = rt.indexOf(" â€º ");
+                int sep = rt.indexOf(" › ");
                 if (sep > 0 && sep <= 48) {
                     String maybeName = rt.substring(0, sep).trim();
                     // avoid false positives on long/freeform text
