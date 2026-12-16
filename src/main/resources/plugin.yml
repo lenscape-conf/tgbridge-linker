@@ -1,6 +1,6 @@
 name: TgBridgeLinker
 main: dev.lantern.tgbridgelinker.TgBridgeLinkerPlugin
-version: 2.0.0
+version: 2.0.1
 api-version: '1.19'
 author: lantern
 depend:
