@@ -28,4 +28,4 @@ permissions:
     default: true
   tgbridgelinker.render.maps:
     description: Show real map images (not icons) in Telegram when sharing a filled map with [item]
-    default: op
+    default: true

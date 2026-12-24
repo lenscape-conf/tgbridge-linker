@@ -44,6 +44,8 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
     private volatile boolean eventHooked = false;
     private volatile boolean commandHooked = false;
     private volatile boolean reloadHooked = false;
+    private volatile boolean linksLoaded = false;
+    private volatile boolean linksDirty = false;
     private Consumer<Object> tgChatConsumer;
     private Consumer<Object> mcChatConsumer;
     private Consumer<Object> tgRawMessageConsumer;
@@ -81,7 +83,11 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
             try { telegramBotService.shutdown(); } catch (Throwable ignored) {}
             telegramBotService = null;
         }
-        saveLinks();
+        if (linksDirty) {
+            saveLinks();
+        } else {
+            getLogger().info("Links unchanged, skipping links.yml save on disable.");
+        }
     }
 
 
@@ -276,6 +282,7 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
             player.sendMessage(msg("not-linked"));
         } else {
             linksByTgId.remove(tgId);
+            linksDirty = true;
             saveLinksAsync();
             player.sendMessage(msg("unlinked"));
         }
@@ -305,6 +312,7 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
         } else {
             linksByTgId.remove(rec.tgId);
             tgIdByUuid.remove(rec.uuid);
+            linksDirty = true;
             saveLinksAsync();
             sender.sendMessage(msg("admin-unlinked").replace("%target%", rec.lastKnownName));
         }
@@ -837,6 +845,7 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
             LinkRecord rec = new LinkRecord(tgId, tgName, pending.uuid, pending.playerName, Instant.now().getEpochSecond());
             linksByTgId.put(tgId, rec);
             tgIdByUuid.put(pending.uuid, tgId);
+            linksDirty = true;
             saveLinksAsync();
 
             replyToTelegram(tgMessage, formatTg("tg-link-success").replace("%mc_name%", pending.playerName));
@@ -1630,49 +1639,114 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
     /* ------------------------- Storage ------------------------- */
 
     private void loadLinks() {
-        linksByTgId.clear();
-        tgIdByUuid.clear();
         linksFile = new File(getDataFolder(), "links.yml");
         if (!getDataFolder().exists()) getDataFolder().mkdirs();
+
+        Map<Long, LinkRecord> loadedByTg = new ConcurrentHashMap<>();
+        Map<UUID, Long> loadedByUuid = new ConcurrentHashMap<>();
+
         if (!linksFile.exists()) {
+            linksByTgId.clear();
+            tgIdByUuid.clear();
             linksConfig = new YamlConfiguration();
-            saveLinks();
+            linksLoaded = true;
+            linksDirty = false;
+            getLogger().info("links.yml not found, starting with 0 links (file will be created on first change).");
+            return;
         }
-        linksConfig = YamlConfiguration.loadConfiguration(linksFile);
-        if (linksConfig.getConfigurationSection("links") == null) return;
-        for (String key : linksConfig.getConfigurationSection("links").getKeys(false)) {
-            try {
-                long tgId = Long.parseLong(key);
-                String uuidStr = linksConfig.getString("links." + key + ".uuid");
-                String name = linksConfig.getString("links." + key + ".name", "unknown");
-                String tgName = linksConfig.getString("links." + key + ".tgName", "unknown");
-                long linkedAt = linksConfig.getLong("links." + key + ".linkedAt", 0L);
-                if (uuidStr == null) continue;
-                UUID uuid = UUID.fromString(uuidStr);
-                LinkRecord rec = new LinkRecord(tgId, tgName, uuid, name, linkedAt);
-                linksByTgId.put(tgId, rec);
-                tgIdByUuid.put(uuid, tgId);
-            } catch (Exception e) {
-                getLogger().warning("Bad link entry " + key + ": " + e.getMessage());
+
+        YamlConfiguration loaded = YamlConfiguration.loadConfiguration(linksFile);
+        if (loaded.getConfigurationSection("links") != null) {
+            for (String key : loaded.getConfigurationSection("links").getKeys(false)) {
+                try {
+                    long tgId = Long.parseLong(key);
+                    String uuidStr = loaded.getString("links." + key + ".uuid");
+                    String name = loaded.getString("links." + key + ".name", "unknown");
+                    String tgName = loaded.getString("links." + key + ".tgName", "unknown");
+                    long linkedAt = loaded.getLong("links." + key + ".linkedAt", 0L);
+                    if (uuidStr == null) continue;
+                    UUID uuid = UUID.fromString(uuidStr);
+                    LinkRecord rec = new LinkRecord(tgId, tgName, uuid, name, linkedAt);
+                    loadedByTg.put(tgId, rec);
+                    loadedByUuid.put(uuid, tgId);
+                } catch (Exception e) {
+                    getLogger().warning("Bad link entry " + key + ": " + e.getMessage());
+                }
             }
         }
+
+        linksByTgId.clear();
+        linksByTgId.putAll(loadedByTg);
+        tgIdByUuid.clear();
+        tgIdByUuid.putAll(loadedByUuid);
+        linksConfig = loaded;
+        linksLoaded = true;
+        linksDirty = false;
     }
 
     private void saveLinks() {
-        if (linksConfig == null) linksConfig = new YamlConfiguration();
-        linksConfig.set("links", null);
+        if (!linksLoaded) {
+            getLogger().warning("Skipping links.yml save: links were not loaded.");
+            return;
+        }
+        if (linksFile == null) {
+            linksFile = new File(getDataFolder(), "links.yml");
+        }
+        if (!getDataFolder().exists()) getDataFolder().mkdirs();
+
+        // Safety guard: never overwrite a non-empty links file with an empty in-memory state.
+        // This prevents accidental wipe on bad load / PlugMan-style lifecycle issues.
+        if (linksByTgId.isEmpty() && linksFile.exists() && linksFile.length() > 0) {
+            YamlConfiguration onDisk = YamlConfiguration.loadConfiguration(linksFile);
+            int diskCount = onDisk.getConfigurationSection("links") == null
+                    ? 0 : onDisk.getConfigurationSection("links").getKeys(false).size();
+            if (diskCount > 0) {
+                getLogger().severe("Refusing to overwrite links.yml: in-memory=0 but on-disk=" + diskCount
+                        + ". Keeping existing file. Use /tglinkadmin reload after fixing the cause.");
+                return;
+            }
+        }
+
+        YamlConfiguration out = new YamlConfiguration();
         for (Map.Entry<Long, LinkRecord> e : linksByTgId.entrySet()) {
             String key = String.valueOf(e.getKey());
             LinkRecord r = e.getValue();
-            linksConfig.set("links." + key + ".uuid", r.uuid.toString());
-            linksConfig.set("links." + key + ".name", r.lastKnownName);
-            linksConfig.set("links." + key + ".tgName", r.tgName);
-            linksConfig.set("links." + key + ".linkedAt", r.linkedAt);
+            out.set("links." + key + ".uuid", r.uuid.toString());
+            out.set("links." + key + ".name", r.lastKnownName);
+            out.set("links." + key + ".tgName", r.tgName);
+            out.set("links." + key + ".linkedAt", r.linkedAt);
         }
+
+        File tmp = new File(linksFile.getParentFile(), linksFile.getName() + ".tmp");
         try {
-            linksConfig.save(linksFile);
+            out.save(tmp);
+            java.nio.file.Files.move(tmp.toPath(), linksFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            linksConfig = out;
+            linksDirty = false;
         } catch (IOException e) {
-            getLogger().log(Level.SEVERE, "Failed to save links.yml", e);
+            // Fallback for filesystems without atomic move support.
+            try {
+                out.save(linksFile);
+                linksConfig = out;
+                linksDirty = false;
+            } catch (IOException ex) {
+                getLogger().log(Level.SEVERE, "Failed to save links.yml", ex);
+            }
+        } catch (Exception e) {
+            try {
+                out.save(linksFile);
+                linksConfig = out;
+                linksDirty = false;
+            } catch (IOException ex) {
+                getLogger().log(Level.SEVERE, "Failed to save links.yml", ex);
+            }
+        } finally {
+            if (tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
         }
     }
 
