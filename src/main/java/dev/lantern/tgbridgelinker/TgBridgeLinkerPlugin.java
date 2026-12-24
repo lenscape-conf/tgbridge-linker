@@ -1351,16 +1351,19 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
 
         String webhook = getConfig().getString("discord-webhook-url", "");
         if (webhook != null && !webhook.isBlank()) {
-            String avatar = getConfig().getString("discord-avatar-url", "https://mc-heads.net/avatar/%uuid%/128.png")
-                    .replace("%uuid%", uuid)
-                    .replace("%name%", mcName);
+            String avatarTemplate = getConfig().getString("discord-avatar-url", "https://mc-heads.net/avatar/%uuid%/128.png");
             String content = getConfig().getString("discord-message-format", "%text%\n-# из Telegram")
                     .replace("%mc_name%", mcName)
                     .replace("%text%", dcText)
                     .replace("%tg_name%", tgNameFinal)
                     .replace("%tg_id%", String.valueOf(rec.tgId));
             final String w = webhook.trim();
-            Bukkit.getScheduler().runTaskAsynchronously(this, () -> sendDiscordWebhook(w, mcName, avatar, content));
+            final String nameForAvatar = mcName;
+            final String uuidForAvatar = uuid;
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                String avatar = resolveAvatarUrl(rec.uuid(), nameForAvatar, avatarTemplate, uuidForAvatar);
+                sendDiscordWebhook(w, nameForAvatar, avatar, content);
+            });
         }
     }
 
@@ -1452,6 +1455,38 @@ public final class TgBridgeLinkerPlugin extends JavaPlugin implements TabComplet
         } catch (Throwable t) {
             getLogger().warning("Could not replace sender placeholder: " + t.getMessage());
         }
+    }
+
+    private String resolveAvatarUrl(UUID uuid, String name, String configuredTemplate, String uuidString) {
+        String textureHash = null;
+
+        try {
+            Player online = Bukkit.getPlayer(uuid);
+            if (online != null) {
+                for (com.destroystokyo.paper.profile.ProfileProperty prop : online.getPlayerProfile().getProperties()) {
+                    if ("textures".equals(prop.getName())) {
+                        textureHash = SkinsRestorerBridge.extractHash(prop.getValue());
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        if (textureHash == null && Bukkit.getPluginManager().isPluginEnabled("SkinsRestorer")) {
+            textureHash = SkinsRestorerBridge.getTextureHash(uuid, name);
+        }
+
+        if (textureHash != null && !textureHash.isBlank()) {
+            return "https://mc-heads.net/avatar/" + textureHash;
+        }
+
+        String template = (configuredTemplate == null || configuredTemplate.isBlank())
+                ? "https://mc-heads.net/avatar/%uuid%/128.png"
+                : configuredTemplate;
+        return template
+                .replace("%uuid%", uuidString == null ? "" : uuidString)
+                .replace("%name%", name == null ? "" : name);
     }
 
     private void sendDiscordWebhook(String webhookUrl, String username, String avatarUrl, String content) {

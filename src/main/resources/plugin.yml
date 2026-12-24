@@ -1,6 +1,6 @@
 name: TgBridgeLinker
 main: dev.lantern.tgbridgelinker.TgBridgeLinkerPlugin
-version: 2.0.2
+version: 2.0.3
 api-version: '1.19'
 author: lantern
 depend:
@@ -10,6 +10,7 @@ softdepend:
   - InteractiveChatDiscordSrvAddon
   - PlaceholderAPI
   - Vault
+  - SkinsRestorer
 description: Telegram<->Minecraft linker with InteractiveChat-style Telegram rendering/commands.
 commands:
   tg:
